@@ -1,0 +1,156 @@
+//@version=6
+indicator("ATraders H7 Sessions", "H7 Sessions", overlay = true, max_lines_count = 200, max_labels_count = 100, max_boxes_count = 50)
+
+// H7-Sessions (NY-Zeit): Asia 18–01 · London 01–08 · New York 08–15
+const string TZ   = "America/New_York"
+const int    H7MS = 420 * 60 * 1000
+
+// ───────────── Inputs ─────────────
+grpC = "H7 Candles"
+numC        = input.int(3, "Anzahl H7 Candles", minval = 1, maxval = 12, group = grpC)
+showCandles = input.bool(true, "H7 Candles rechts anzeigen", group = grpC)
+showCLbl    = input.bool(true, "Session unter den Candles", group = grpC)
+offsetC     = input.int(10, "Abstand zum Preis (Bars)", minval = 1, maxval = 100, group = grpC)
+widthC      = input.int(6, "Candle-Breite (Bars)", minval = 2, maxval = 30, group = grpC)
+gapC        = input.int(3, "Abstand zwischen Candles", minval = 1, maxval = 20, group = grpC)
+bullCol     = input.color(color.new(#26a69a, 0), "Bullisch", group = grpC)
+bearCol     = input.color(color.new(#ef5350, 0), "Bärisch", group = grpC)
+bullBrd     = input.color(color.new(#26a69a, 0), "Rahmen bullisch", group = grpC)
+bearBrd     = input.color(color.new(#ef5350, 0), "Rahmen bärisch", group = grpC)
+brdWidth    = input.int(1, "Rahmen-Breite", minval = 1, maxval = 4, group = grpC)
+wickCol     = input.color(color.new(#787b86, 0), "Docht", group = grpC)
+
+grpL = "Vertikale Linien (nur für die H7 Candles)"
+showLines  = input.bool(true, "Linien anzeigen", group = grpL)
+lineCol    = input.color(color.new(color.gray, 30), "Farbe", group = grpL)
+lineStyleS = input.string("Gestrichelt", "Stil", options = ["Durchgezogen", "Gestrichelt", "Gepunktet"], group = grpL)
+lineWidth  = input.int(1, "Breite", minval = 1, maxval = 4, group = grpL)
+
+grpE = "NY-Ende Linie (15:00 NY)"
+showNYEnd  = input.bool(true, "NY-Ende Linie anzeigen", group = grpE)
+nyEndCol   = input.color(color.new(#f57c00, 0), "Farbe", group = grpE)
+nyEndStyS  = input.string("Durchgezogen", "Stil", options = ["Durchgezogen", "Gestrichelt", "Gepunktet"], group = grpE)
+nyEndWidth = input.int(2, "Breite", minval = 1, maxval = 4, group = grpE)
+nyEndLbl   = input.bool(true, "Label \"NY Ende\"", group = grpE)
+
+grpS = "Session-Namen zwischen den Linien"
+showSLbl = input.bool(true, "Session-Namen anzeigen", group = grpS)
+sLblPos  = input.string("Unten", "Position", options = ["Unten", "Oben"], group = grpS)
+
+grpT = "Farben & Text"
+asiaCol   = input.color(color.new(#787b86, 0), "Asia", group = grpT)
+londonCol = input.color(color.new(#2962ff, 0), "London", group = grpT)
+nyCol     = input.color(color.new(#f57c00, 0), "New York", group = grpT)
+lblSizeS  = input.string("Klein", "Textgröße", options = ["Winzig", "Klein", "Normal"], group = grpT)
+
+// ───────────── Helpers ─────────────
+styleOf(string s) =>
+    s == "Durchgezogen" ? line.style_solid : s == "Gepunktet" ? line.style_dotted : line.style_dashed
+
+lblSize = lblSizeS == "Winzig" ? size.tiny : lblSizeS == "Normal" ? size.normal : size.small
+
+// 0 = Asia, 1 = London, 2 = New York, -1 = außerhalb (15–18 NY)
+sessIdx(int h) =>
+    h >= 18 or h < 1 ? 0 : h < 8 ? 1 : h < 15 ? 2 : -1
+
+sessName(int i) =>
+    i == 0 ? "Asia" : i == 1 ? "London" : "New York"
+
+sessCol(int i) =>
+    i == 0 ? asiaCol : i == 1 ? londonCol : nyCol
+
+sessStartHour(int i) =>
+    i == 0 ? 18 : i == 1 ? 1 : 8
+
+// ───────────── Daten sammeln ─────────────
+bool active = timeframe.isintraday and timeframe.in_seconds() < 420 * 60
+
+int  sNow   = sessIdx(hour(time, TZ))
+int  sPrev  = na(time[1]) ? -2 : sessIdx(hour(time[1], TZ))
+bool newSes = active and sNow != sPrev and sNow >= 0
+
+var aO = array.new_float()
+var aH = array.new_float()
+var aL = array.new_float()
+var aC = array.new_float()
+var aS = array.new_int()
+var aT = array.new_int()
+
+if newSes
+    int h  = sessStartHour(sNow)
+    int t  = timestamp(TZ, year(time, TZ), month(time, TZ), dayofmonth(time, TZ), h, 0)
+    t := t > time ? t - 86400000 : t
+    aO.push(open), aH.push(high), aL.push(low), aC.push(close), aS.push(sNow), aT.push(t)
+    if aO.size() > numC
+        aO.shift(), aH.shift(), aL.shift(), aC.shift(), aS.shift(), aT.shift()
+else if active and sNow >= 0 and aO.size() > 0
+    int n = aO.size()
+    aH.set(n - 1, math.max(aH.get(n - 1), high))
+    aL.set(n - 1, math.min(aL.get(n - 1), low))
+    aC.set(n - 1, close)
+
+// ───────────── Zeichnen (nur letzte Bar) ─────────────
+var array<line>  dLines  = array.new_line()
+var array<box>   dBoxes  = array.new_box()
+var array<label> dLabels = array.new_label()
+
+if barstate.islast and active
+    for x in dLines
+        x.delete()
+    for x in dBoxes
+        x.delete()
+    for x in dLabels
+        x.delete()
+    dLines.clear(), dBoxes.clear(), dLabels.clear()
+
+    int n = aO.size()
+    if n > 0
+        for i = 0 to n - 1
+            int   s      = aS.get(i)
+            int   tStart = aT.get(i)
+            int   tEnd   = tStart + H7MS
+            bool  isLast = i == n - 1
+
+            // Linie am Start der H7 Candle
+            if showLines
+                dLines.push(line.new(tStart, low, tStart, high, xloc = xloc.bar_time, extend = extend.both,
+                                     color = lineCol, style = styleOf(lineStyleS), width = lineWidth))
+
+            // Ende: NY immer orange, sonst nur bei der letzten Candle (Ende = nächster Start)
+            if s == 2 and showNYEnd
+                dLines.push(line.new(tEnd, low, tEnd, high, xloc = xloc.bar_time, extend = extend.both,
+                                     color = nyEndCol, style = styleOf(nyEndStyS), width = nyEndWidth))
+                if nyEndLbl
+                    dLabels.push(label.new(tEnd, high, "NY Ende", xloc = xloc.bar_time, yloc = yloc.abovebar,
+                                           style = label.style_label_down, color = color.new(color.black, 100),
+                                           textcolor = nyEndCol, size = lblSize))
+            else if isLast and showLines
+                dLines.push(line.new(tEnd, low, tEnd, high, xloc = xloc.bar_time, extend = extend.both,
+                                     color = lineCol, style = styleOf(lineStyleS), width = lineWidth))
+
+            // Session-Name mittig zwischen den Linien
+            if showSLbl
+                int   midT  = tStart + 210 * 60 * 1000
+                bool  top   = sLblPos == "Oben"
+                float yPos  = top ? aH.get(i) : aL.get(i)
+                dLabels.push(label.new(midT, yPos, sessName(s), xloc = xloc.bar_time,
+                                       style = top ? label.style_label_down : label.style_label_up,
+                                       color = color.new(color.black, 100), textcolor = sessCol(s), size = lblSize))
+
+            // H7 Candle rechts vom Preis
+            if showCandles
+                float o  = aO.get(i)
+                float h  = aH.get(i)
+                float lo = aL.get(i)
+                float c  = aC.get(i)
+                int   x0  = bar_index + offsetC + i * (widthC + gapC)
+                int   x1  = x0 + widthC
+                int   mid = x0 + int(widthC / 2)
+                color col = c >= o ? bullCol : bearCol
+                dLines.push(line.new(mid, h, mid, lo, color = wickCol, width = 1))
+                color brd = c >= o ? bullBrd : bearBrd
+                dBoxes.push(box.new(x0, math.max(o, c), x1, math.min(o, c), border_color = brd,
+                                    border_width = brdWidth, bgcolor = col))
+                if showCLbl
+                    dLabels.push(label.new(mid, lo, sessName(s), style = label.style_label_up,
+                                           color = color.new(color.black, 100), textcolor = sessCol(s), size = lblSize))
